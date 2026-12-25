@@ -1,0 +1,210 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Valgorithms\Rigmesh\Capture;
+
+use InvalidArgumentException;
+
+/**
+ * Shell-free array-form ffmpeg command builders for nearest-neighbor cropping/scaling,
+ * slow-mo time remapping, reel concatenation, contact sheets, and QA probing.
+ */
+final class FfmpegCommandBuilder
+{
+    /**
+     * @param array{x: int, y: int, width: int, height: int, scale: int, out_width: int, out_height: int}|null $cropRect
+     */
+    public static function nearestScaleFilter(CaptureSpec $spec, ?array $cropRect = null): string
+    {
+        $scale = "scale={$spec->outputWidth}:{$spec->outputHeight}:flags=neighbor";
+        if ($cropRect === null) {
+            return $scale;
+        }
+
+        return sprintf(
+            'crop=%d:%d:%d:%d,%s',
+            $cropRect['width'],
+            $cropRect['height'],
+            $cropRect['x'],
+            $cropRect['y'],
+            $scale,
+        );
+    }
+
+    /**
+     * @return list<string>
+     */
+    public static function buildTimeRemapCommand(
+        string $ffmpegBin,
+        string $inputPath,
+        string $outputPath,
+        float $speedFactor,
+        int $targetFps = 25,
+        string $codec = 'libx264',
+    ): array {
+        if (!is_finite($speedFactor) || $speedFactor <= 0.0 || $speedFactor > 16.0) {
+            throw new InvalidArgumentException('speedFactor must be between 0 (exclusive) and 16.');
+        }
+        if ($targetFps < 1 || $targetFps > 120) {
+            throw new InvalidArgumentException('targetFps must be between 1 and 120.');
+        }
+        if (!in_array($codec, CaptureSpec::CODECS, true)) {
+            throw new InvalidArgumentException("Unsupported codec: '{$codec}'.");
+        }
+
+        $ptsExpr = sprintf('setpts=PTS/%.6F', $speedFactor);
+
+        return array_values([
+            $ffmpegBin,
+            '-y',
+            '-hide_banner',
+            '-loglevel', 'error',
+            '-i', $inputPath,
+            '-vf', $ptsExpr,
+            '-r', (string) $targetFps,
+            '-an',
+            ...self::codecArgs($codec),
+            $outputPath,
+        ]);
+    }
+
+    /**
+     * @return list<string>
+     */
+    public static function buildConcatReelCommand(
+        string $ffmpegBin,
+        string $concatListFile,
+        string $outputPath,
+        ?string $audioTrackPath = null,
+        ?float $audioOffsetSeconds = null,
+        string $codec = 'libx264',
+    ): array {
+        if (!in_array($codec, CaptureSpec::CODECS, true)) {
+            throw new InvalidArgumentException("Unsupported codec: '{$codec}'.");
+        }
+
+        $cmd = [
+            $ffmpegBin,
+            '-y',
+            '-hide_banner',
+            '-loglevel', 'error',
+            '-f', 'concat',
+            '-safe', '0',
+            '-i', $concatListFile,
+        ];
+
+        if ($audioTrackPath !== null && $audioTrackPath !== '') {
+            if ($audioOffsetSeconds !== null && $audioOffsetSeconds > 0.0) {
+                $cmd[] = '-ss';
+                $cmd[] = sprintf('%.3f', $audioOffsetSeconds);
+            }
+            $cmd[] = '-i';
+            $cmd[] = $audioTrackPath;
+            $cmd[] = '-map';
+            $cmd[] = '0:v:0';
+            $cmd[] = '-map';
+            $cmd[] = '1:a:0';
+            $cmd[] = '-shortest';
+            $cmd[] = '-c:a';
+            $cmd[] = 'aac';
+            $cmd[] = '-b:a';
+            $cmd[] = '192k';
+        } else {
+            $cmd[] = '-an';
+        }
+
+        array_push($cmd, ...self::codecArgs($codec));
+        $cmd[] = $outputPath;
+
+        return array_values($cmd);
+    }
+
+    /**
+     * @return list<string>
+     */
+    public static function buildContactSheetCommand(
+        string $ffmpegBin,
+        string $inputPath,
+        string $outputPath,
+        int $columns = 4,
+        int $rows = 3,
+        int $tileWidth = 480,
+        float $intervalSeconds = 1.0,
+    ): array {
+        if ($columns < 1 || $rows < 1 || $tileWidth < 64) {
+            throw new InvalidArgumentException('Invalid contact sheet geometry.');
+        }
+        if (!is_finite($intervalSeconds) || $intervalSeconds <= 0.0) {
+            throw new InvalidArgumentException('intervalSeconds must be positive.');
+        }
+
+        $filter = sprintf(
+            'fps=1/%.4F,scale=%d:-1:flags=neighbor,tile=%dx%d',
+            $intervalSeconds,
+            $tileWidth,
+            $columns,
+            $rows,
+        );
+
+        return [
+            $ffmpegBin,
+            '-y',
+            '-hide_banner',
+            '-loglevel', 'error',
+            '-i', $inputPath,
+            '-vf', $filter,
+            '-frames:v', '1',
+            $outputPath,
+        ];
+    }
+
+    /**
+     * Uses only ffmpeg (no ffprobe dependency) to hash every decoded frame.
+     *
+     * @return list<string>
+     */
+    public static function buildFrameMd5Command(string $ffmpegBin, string $inputPath): array
+    {
+        return [
+            $ffmpegBin,
+            '-hide_banner',
+            '-loglevel', 'error',
+            '-i', $inputPath,
+            '-map', '0:v:0',
+            '-f', 'framemd5',
+            '-',
+        ];
+    }
+
+    /**
+     * Uses only ffmpeg signalstats filter to emit per-frame mean luma (YAVG).
+     *
+     * @return list<string>
+     */
+    public static function buildLumaProbeCommand(string $ffmpegBin, string $inputPath): array
+    {
+        return [
+            $ffmpegBin,
+            '-hide_banner',
+            '-loglevel', 'error',
+            '-i', $inputPath,
+            '-map', '0:v:0',
+            '-vf', 'signalstats,metadata=mode=print:file=-',
+            '-f', 'null',
+            '-',
+        ];
+    }
+
+    /**
+     * @return list<string>
+     */
+    private static function codecArgs(string $codec): array
+    {
+        return match ($codec) {
+            'ffv1' => ['-c:v', 'ffv1', '-level', '3', '-pix_fmt', 'yuv420p'],
+            'h264_nvenc' => ['-c:v', 'h264_nvenc', '-preset', 'p4', '-cq', '19', '-pix_fmt', 'yuv420p'],
+            default => ['-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-pix_fmt', 'yuv420p', '-movflags', '+faststart'],
+        };
+    }
+}

@@ -1,0 +1,52 @@
+{
+    "name": "valgorithms/rigmesh-capture",
+    "description": "Off-screen window capture, pixel-crisp integer scaling, automated take QA (FPS/hold/flash), and beat-grid reel assembly for rigmesh.",
+    "type": "library",
+    "license": "MIT",
+    "repositories": [
+        {
+            "type": "vcs",
+            "url": "https://github.com/Valgorithms/rigmesh-protocol.git"
+        },
+        {
+            "type": "vcs",
+            "url": "https://github.com/Valgorithms/rigmesh-security.git"
+        },
+        {
+            "type": "vcs",
+            "url": "https://github.com/Valgorithms/rigmesh-transport.git"
+        },
+        {
+            "type": "vcs",
+            "url": "https://github.com/Valgorithms/rigmesh-jobs.git"
+        }
+    ],
+    "require": {
+        "php": "^8.6",
+        "react/event-loop": "^1.5",
+        "react/promise": "^3.2",
+        "valgorithms/rigmesh-jobs": "dev-master",
+        "valgorithms/rigmesh-protocol": "dev-master"
+    },
+    "require-dev": {
+        "phpunit/phpunit": "^12.0 || ^11.5"
+    },
+    "autoload": {
+        "psr-4": {
+            "Valgorithms\\Rigmesh\\Capture\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Valgorithms\\Rigmesh\\Capture\\Tests\\": "tests/"
+        }
+    },
+    "scripts": {
+        "test": "phpunit"
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "minimum-stability": "dev",
+    "prefer-stable": true
+}

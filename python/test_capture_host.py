@@ -1,0 +1,44 @@
+import json
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import rigmesh_capture_host as host
+
+
+class RigmeshCaptureHostTest(unittest.TestCase):
+    def test_crop_and_offscreen_origin(self) -> None:
+        crop = host.compute_crop_rect(992, 544, 4, 1920, 1080)
+        self.assertEqual(crop, {
+            "x": 256,
+            "y": 137,
+            "width": 480,
+            "height": 270,
+            "scale": 4,
+            "out_width": 1920,
+            "out_height": 1080,
+        })
+        self.assertEqual(host.compute_offscreen_origin(1920, 0), (2048, 0))
+
+    def test_plan_flags_hidden_desktop_gpu_limitation(self) -> None:
+        off = host.build_plan(mode="offscreen")
+        hid = host.build_plan(mode="hidden")
+        self.assertTrue(off["preserves_gpu_plane_masters"])
+        self.assertFalse(hid["preserves_gpu_plane_masters"])
+
+    def test_cli_dry_run_outputs_valid_json(self) -> None:
+        proc = subprocess.run(
+            [sys.executable, str(Path(__file__).resolve().parent / "rigmesh_capture_host.py"), "--mode", "offscreen", "--scale", "4", "--dry-run"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        data = json.loads(proc.stdout)
+        self.assertEqual(data["schema"], host.SCHEMA)
+        self.assertEqual(data["crop"]["width"], 480)
+
+
+if __name__ == "__main__":
+    unittest.main()
