@@ -74,6 +74,24 @@ final class CaptureSpecAndFfmpegTest extends TestCase
 
         $bitbltSpec = new CaptureSpec(backend: 'bitblt');
         self::assertSame('bitblt', $bitbltSpec->backend);
+
+        $dda = FfmpegCommandBuilder::buildDdagrabCaptureCommand(
+            ffmpegBin: 'ffmpeg',
+            outputPath: 'take.mp4',
+            outputIdx: 2,
+            offsetX: 16,
+            offsetY: 40,
+            width: 640,
+            height: 360,
+            fps: 30,
+            durationSeconds: 6.5,
+            scaleWidth: 1920,
+            scaleHeight: 1080,
+            codec: 'h264_nvenc',
+        );
+        self::assertContains('ddagrab=output_idx=2:framerate=30:offset_x=16:offset_y=40:video_size=640x360:draw_mouse=0,hwdownload,format=bgra,scale=1920:1080:flags=neighbor', $dda);
+        self::assertContains('6.500', $dda);
+        self::assertContains('h264_nvenc', $dda);
     }
 
     public function testPythonCaptureHostDefaultsOffscreenAwayFromWgcOnWindows(): void

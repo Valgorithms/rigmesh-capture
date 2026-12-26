@@ -190,6 +190,84 @@ final class FfmpegCommandBuilder
     }
 
     /**
+     * Build a Windows DXGI Desktop Duplication (`ddagrab`) capture command targeting a
+     * virtual monitor region (eliminating PrintWindow GDI readback stalls).
+     *
+     * @return list<string>
+     */
+    public static function buildDdagrabCaptureCommand(
+        string $ffmpegBin,
+        string $outputPath,
+        int $outputIdx,
+        int $offsetX,
+        int $offsetY,
+        int $width,
+        int $height,
+        int $fps = 25,
+        ?float $durationSeconds = null,
+        ?int $scaleWidth = null,
+        ?int $scaleHeight = null,
+        string $codec = 'libx264',
+        bool $drawMouse = false,
+    ): array {
+        if (trim($ffmpegBin) === '' || str_contains($ffmpegBin, "\0")) {
+            throw new InvalidArgumentException('ffmpegBin must be a non-empty string without NUL bytes.');
+        }
+        if (trim($outputPath) === '' || str_contains($outputPath, "\0")) {
+            throw new InvalidArgumentException('outputPath must be a non-empty string without NUL bytes.');
+        }
+        if ($outputIdx < 0 || $offsetX < 0 || $offsetY < 0) {
+            throw new InvalidArgumentException('outputIdx, offsetX, and offsetY must be non-negative.');
+        }
+        if ($width < 64 || $height < 64 || ($width % 2) !== 0 || ($height % 2) !== 0) {
+            throw new InvalidArgumentException('width and height must be even integers >= 64.');
+        }
+        if ($fps < 1 || $fps > 120) {
+            throw new InvalidArgumentException('fps must be between 1 and 120.');
+        }
+        if ($durationSeconds !== null && (!is_finite($durationSeconds) || $durationSeconds <= 0.0)) {
+            throw new InvalidArgumentException('durationSeconds must be positive when provided.');
+        }
+        if (!in_array($codec, CaptureSpec::CODECS, true)) {
+            throw new InvalidArgumentException("Unsupported codec: '{$codec}'.");
+        }
+
+        $filter = sprintf(
+            'ddagrab=output_idx=%d:framerate=%d:offset_x=%d:offset_y=%d:video_size=%dx%d:draw_mouse=%d,hwdownload,format=bgra',
+            $outputIdx,
+            $fps,
+            $offsetX,
+            $offsetY,
+            $width,
+            $height,
+            $drawMouse ? 1 : 0,
+        );
+        if ($scaleWidth !== null && $scaleHeight !== null) {
+            if ($scaleWidth < 64 || $scaleHeight < 64) {
+                throw new InvalidArgumentException('scaleWidth and scaleHeight must be >= 64.');
+            }
+            $filter .= sprintf(',scale=%d:%d:flags=neighbor', $scaleWidth, $scaleHeight);
+        }
+
+        $cmd = [
+            $ffmpegBin,
+            '-y',
+            '-hide_banner',
+            '-loglevel', 'error',
+            '-filter_complex', $filter,
+        ];
+        if ($durationSeconds !== null) {
+            $cmd[] = '-t';
+            $cmd[] = sprintf('%.3F', $durationSeconds);
+        }
+        $cmd[] = '-an';
+        array_push($cmd, ...self::codecArgs($codec));
+        $cmd[] = $outputPath;
+
+        return array_values($cmd);
+    }
+
+    /**
      * @return list<string>
      */
     private static function codecArgs(string $codec): array
