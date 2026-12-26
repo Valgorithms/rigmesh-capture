@@ -90,7 +90,8 @@ final class CaptureSpecAndFfmpegTest extends TestCase
             codec: 'h264_nvenc',
         );
         self::assertContains('ddagrab=output_idx=2:framerate=30:offset_x=16:offset_y=40:video_size=640x360:draw_mouse=0,hwdownload,format=bgra,scale=1920:1080:flags=neighbor', $dda);
-        self::assertContains('6.500', $dda);
+        self::assertContains('-frames:v', $dda);
+        self::assertContains('195', $dda);
         self::assertContains('h264_nvenc', $dda);
     }
 

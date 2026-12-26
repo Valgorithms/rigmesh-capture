@@ -257,8 +257,11 @@ final class FfmpegCommandBuilder
             '-filter_complex', $filter,
         ];
         if ($durationSeconds !== null) {
-            $cmd[] = '-t';
-            $cmd[] = sprintf('%.3F', $durationSeconds);
+            $targetFrames = max(1, (int) round($durationSeconds * $fps));
+            $cmd[] = '-frames:v';
+            $cmd[] = (string) $targetFrames;
+            $cmd[] = '-r';
+            $cmd[] = (string) $fps;
         }
         $cmd[] = '-an';
         array_push($cmd, ...self::codecArgs($codec));
