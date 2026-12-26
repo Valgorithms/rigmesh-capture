@@ -14,16 +14,28 @@ avoid ``PrintWindow`` synchronous GDI readback stalls while staying off physical
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
+import struct
 import sys
-from typing import Any
+import threading
+import time
+from typing import Any, Callable, Iterator
 
 SCHEMA = "rigmesh.capture.host_plan.v1"
 DISPLAYS_SCHEMA = "rigmesh.capture.virtual_displays.v1"
+PARSEC_VDD_SCHEMA = "rigmesh.capture.parsec_vdd.v1"
 WINDOW_MODES = ("offscreen", "hidden", "visible")
 BACKENDS = ("auto", "wgc", "ddagrab", "printwindow", "bitblt", "xvfb")
+
+PARSEC_VDD_GUID = (0x00B41627, 0x04C4, 0x429E, (0xA2, 0x6E, 0x02, 0x65, 0xCF, 0x50, 0xC8, 0xFA))
+PARSEC_VDD_IOCTL_ADD = 0x0022E004
+PARSEC_VDD_IOCTL_REMOVE = 0x0022A008
+PARSEC_VDD_IOCTL_UPDATE = 0x0022A00C
+PARSEC_VDD_IOCTL_VERSION = 0x0022E010
+PARSEC_VDD_IOCTL_BUF_LEN = 32
 
 VIRTUAL_ADAPTER_PATTERNS = (
     re.compile(r"indirect[\s_-]+display", re.IGNORECASE),
@@ -149,6 +161,344 @@ def select_virtual_monitor(
         if mon.get("is_virtual"):
             return dict(mon)
     return None
+
+
+def encode_parsec_remove_payload(disp_idx: int) -> bytes:
+    """Encode the 32-byte IOCTL_REMOVE input buffer (big-endian uint16 display index)."""
+    if disp_idx < 0 or disp_idx > 0xFFFF:
+        raise ValueError(f"Parsec display index out of range: {disp_idx}")
+    return struct.pack(">H", disp_idx) + (b"\x00" * (PARSEC_VDD_IOCTL_BUF_LEN - 2))
+
+
+def find_parsec_vdd_device_path() -> str | None:
+    """Return the active Parsec Virtual Display Adapter device interface path on Windows, or None."""
+    if os.name != "nt":
+        return None
+
+    import ctypes as c
+    from ctypes import wintypes as w
+
+    class _GUID(c.Structure):
+        _fields_ = [
+            ("Data1", w.DWORD),
+            ("Data2", w.WORD),
+            ("Data3", w.WORD),
+            ("Data4", c.c_ubyte * 8),
+        ]
+
+    class _SP_DEVICE_INTERFACE_DATA(c.Structure):
+        _fields_ = [
+            ("cbSize", w.DWORD),
+            ("InterfaceClassGuid", _GUID),
+            ("Flags", w.DWORD),
+            ("Reserved", c.c_size_t),
+        ]
+
+    setupapi = c.WinDLL("setupapi", use_last_error=True)
+    setupapi.SetupDiGetClassDevsW.restype = c.c_void_p
+    setupapi.SetupDiGetClassDevsW.argtypes = [c.POINTER(_GUID), w.LPCWSTR, w.HWND, w.DWORD]
+    setupapi.SetupDiEnumDeviceInterfaces.restype = w.BOOL
+    setupapi.SetupDiEnumDeviceInterfaces.argtypes = [
+        c.c_void_p, c.c_void_p, c.POINTER(_GUID), w.DWORD, c.POINTER(_SP_DEVICE_INTERFACE_DATA),
+    ]
+    setupapi.SetupDiGetDeviceInterfaceDetailW.restype = w.BOOL
+    setupapi.SetupDiGetDeviceInterfaceDetailW.argtypes = [
+        c.c_void_p, c.POINTER(_SP_DEVICE_INTERFACE_DATA), c.c_void_p, w.DWORD, c.POINTER(w.DWORD), c.c_void_p,
+    ]
+    setupapi.SetupDiDestroyDeviceInfoList.restype = w.BOOL
+    setupapi.SetupDiDestroyDeviceInfoList.argtypes = [c.c_void_p]
+
+    guid = _GUID(PARSEC_VDD_GUID[0], PARSEC_VDD_GUID[1], PARSEC_VDD_GUID[2], (c.c_ubyte * 8)(*PARSEC_VDD_GUID[3]))
+    # DIGCF_PRESENT | DIGCF_DEVICEINTERFACE
+    hdev = setupapi.SetupDiGetClassDevsW(c.byref(guid), None, None, 0x02 | 0x10)
+    invalid = c.c_void_p(-1).value
+    if not hdev or hdev == invalid:
+        return None
+
+    try:
+        did = _SP_DEVICE_INTERFACE_DATA()
+        did.cbSize = c.sizeof(did)
+        if not setupapi.SetupDiEnumDeviceInterfaces(hdev, None, c.byref(guid), 0, c.byref(did)):
+            return None
+        req = w.DWORD(0)
+        setupapi.SetupDiGetDeviceInterfaceDetailW(hdev, c.byref(did), None, 0, c.byref(req), None)
+        if req.value < 8:
+            return None
+        buf = c.create_string_buffer(req.value)
+        detail_cb = 8 if c.sizeof(c.c_void_p) == 8 else 6
+        struct.pack_into("<I", buf, 0, detail_cb)
+        if not setupapi.SetupDiGetDeviceInterfaceDetailW(hdev, c.byref(did), buf, req.value, None, None):
+            return None
+        return c.wstring_at(c.addressof(buf) + 4)
+    finally:
+        setupapi.SetupDiDestroyDeviceInfoList(hdev)
+
+
+def _parsec_vdd_winapi() -> tuple[Any, Any]:
+    import ctypes as c
+    from ctypes import wintypes as w
+
+    class _OVERLAPPED(c.Structure):
+        _fields_ = [
+            ("Internal", c.c_size_t),
+            ("InternalHigh", c.c_size_t),
+            ("Offset", w.DWORD),
+            ("OffsetHigh", w.DWORD),
+            ("hEvent", c.c_void_p),
+        ]
+
+    k32 = c.WinDLL("kernel32", use_last_error=True)
+    k32.CreateFileW.restype = c.c_void_p
+    k32.CreateFileW.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, c.c_void_p, w.DWORD, w.DWORD, c.c_void_p]
+    k32.CreateEventW.restype = c.c_void_p
+    k32.CreateEventW.argtypes = [c.c_void_p, w.BOOL, w.BOOL, w.LPCWSTR]
+    k32.DeviceIoControl.restype = w.BOOL
+    k32.DeviceIoControl.argtypes = [
+        c.c_void_p, w.DWORD, c.c_void_p, w.DWORD, c.c_void_p, w.DWORD, c.POINTER(w.DWORD), c.POINTER(_OVERLAPPED),
+    ]
+    k32.WaitForSingleObject.restype = w.DWORD
+    k32.WaitForSingleObject.argtypes = [c.c_void_p, w.DWORD]
+    k32.GetOverlappedResult.restype = w.BOOL
+    k32.GetOverlappedResult.argtypes = [c.c_void_p, c.POINTER(_OVERLAPPED), c.POINTER(w.DWORD), w.BOOL]
+    k32.CloseHandle.restype = w.BOOL
+    k32.CloseHandle.argtypes = [c.c_void_p]
+    return k32, _OVERLAPPED
+
+
+def _parsec_ioctl(handle: int, code: int, payload: bytes, out_len: int = 0, timeout_ms: int = 5000) -> bytes:
+    import ctypes as c
+    from ctypes import wintypes as w
+
+    k32, ov_cls = _parsec_vdd_winapi()
+    event = k32.CreateEventW(None, True, False, None)
+    if not event:
+        raise OSError(f"CreateEventW failed ({c.get_last_error()})")
+    try:
+        ov = ov_cls()
+        ov.hEvent = event
+        in_buf = c.create_string_buffer(payload, len(payload))
+        out_buf = c.create_string_buffer(out_len) if out_len > 0 else None
+        returned = w.DWORD(0)
+        ok = k32.DeviceIoControl(
+            handle,
+            code,
+            in_buf,
+            len(payload),
+            out_buf,
+            out_len,
+            c.byref(returned),
+            c.byref(ov),
+        )
+        if not ok:
+            err = c.get_last_error()
+            if err != 997:  # ERROR_IO_PENDING
+                raise OSError(f"Parsec VDD IOCTL 0x{code:08x} failed (winerr={err})")
+            wait_res = k32.WaitForSingleObject(event, timeout_ms)
+            if wait_res != 0:
+                raise TimeoutError(f"Parsec VDD IOCTL 0x{code:08x} wait returned {wait_res}")
+            if not k32.GetOverlappedResult(handle, c.byref(ov), c.byref(returned), False):
+                raise OSError(f"Parsec VDD IOCTL 0x{code:08x} overlapped error ({c.get_last_error()})")
+        return out_buf.raw[: returned.value] if out_buf is not None else b""
+    finally:
+        k32.CloseHandle(event)
+
+
+def probe_parsec_vdd() -> dict[str, Any]:
+    """Read-only probe checking whether Parsec Virtual Display Adapter is reachable without attaching a monitor."""
+    if os.name != "nt":
+        return {"schema": PARSEC_VDD_SCHEMA, "available": False, "version": None, "provenance": "simulated"}
+    path = find_parsec_vdd_device_path()
+    if not path:
+        return {"schema": PARSEC_VDD_SCHEMA, "available": False, "version": None, "provenance": "measured"}
+
+    import ctypes as c
+
+    k32, _ = _parsec_vdd_winapi()
+    handle = k32.CreateFileW(path, 0xC0000000, 0x3, None, 3, 0x40000080, None)
+    invalid = c.c_void_p(-1).value
+    if not handle or handle == invalid:
+        return {
+            "schema": PARSEC_VDD_SCHEMA,
+            "available": False,
+            "version": None,
+            "error": f"CreateFileW failed (winerr={c.get_last_error()})",
+            "provenance": "measured",
+        }
+    try:
+        raw = _parsec_ioctl(handle, PARSEC_VDD_IOCTL_VERSION, b"\x00" * PARSEC_VDD_IOCTL_BUF_LEN, out_len=4)
+        ver = struct.unpack("<I", raw[:4])[0] if len(raw) >= 4 else None
+        return {"schema": PARSEC_VDD_SCHEMA, "available": True, "version": ver, "provenance": "measured"}
+    except OSError as exc:
+        return {"schema": PARSEC_VDD_SCHEMA, "available": False, "version": None, "error": str(exc), "provenance": "measured"}
+    finally:
+        k32.CloseHandle(handle)
+
+
+class ParsecVirtualDisplay:
+    """Context manager that temporarily attaches a Parsec Virtual Display and cleanly unplugs it on exit.
+
+    Requires no UAC elevation on Windows when Parsec Virtual Display Adapter is installed.
+    A daemon thread sends ``IOCTL_UPDATE`` every 100 ms; if the process terminates unexpectedly,
+    the driver's built-in dead-man's switch automatically unplugs the virtual display.
+    """
+
+    def __init__(
+        self,
+        *,
+        timeout_s: float = 5.0,
+        settle_s: float = 0.25,
+        keepalive_s: float = 0.1,
+    ) -> None:
+        self.timeout_s = float(timeout_s)
+        self.settle_s = float(settle_s)
+        self.keepalive_s = float(keepalive_s)
+        self._handle: int | None = None
+        self._disp_idx: int | None = None
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+        self.monitor: dict[str, Any] | None = None
+
+    def _keepalive_loop(self) -> None:
+        payload = b"\x00" * PARSEC_VDD_IOCTL_BUF_LEN
+        while not self._stop.wait(self.keepalive_s):
+            with self._lock:
+                if self._handle is None:
+                    break
+                try:
+                    _parsec_ioctl(self._handle, PARSEC_VDD_IOCTL_UPDATE, payload, out_len=0, timeout_ms=2000)
+                except OSError:
+                    break
+
+    def __enter__(self) -> ParsecVirtualDisplay:
+        if os.name != "nt":
+            raise RuntimeError("ParsecVirtualDisplay is only supported on Windows")
+        path = find_parsec_vdd_device_path()
+        if not path:
+            raise RuntimeError("Parsec Virtual Display Adapter device interface not found")
+
+        import ctypes as c
+
+        k32, _ = _parsec_vdd_winapi()
+        before_devices = {
+            m.get("device") for m in (detect_windows_displays().get("attached_monitors") or []) if m.get("is_virtual")
+        }
+        handle = k32.CreateFileW(path, 0xC0000000, 0x3, None, 3, 0x40000080, None)
+        invalid = c.c_void_p(-1).value
+        if not handle or handle == invalid:
+            raise OSError(f"Failed to open Parsec VDD device (winerr={c.get_last_error()})")
+        self._handle = int(handle)
+        try:
+            raw = _parsec_ioctl(
+                self._handle, PARSEC_VDD_IOCTL_ADD, b"\x00" * PARSEC_VDD_IOCTL_BUF_LEN, out_len=4,
+            )
+            if len(raw) < 4:
+                raise RuntimeError("Parsec VDD IOCTL_ADD did not return a display index")
+            self._disp_idx = int(struct.unpack("<I", raw[:4])[0])
+            _parsec_ioctl(self._handle, PARSEC_VDD_IOCTL_UPDATE, b"\x00" * PARSEC_VDD_IOCTL_BUF_LEN, out_len=0)
+            self._stop.clear()
+            self._thread = threading.Thread(target=self._keepalive_loop, daemon=True, name="parsec-vdd-keepalive")
+            self._thread.start()
+
+            deadline = time.monotonic() + self.timeout_s
+            found: dict[str, Any] | None = None
+            while time.monotonic() < deadline:
+                displays = detect_windows_displays()
+                monitors = displays.get("attached_monitors") or []
+                for mon in monitors:
+                    if mon.get("is_virtual") and mon.get("device") not in before_devices:
+                        found = dict(mon)
+                        break
+                if found is None:
+                    found = select_virtual_monitor(displays)
+                if found is not None:
+                    break
+                time.sleep(0.1)
+            if found is None:
+                raise TimeoutError(f"Parsec Virtual Display did not appear within {self.timeout_s:.1f}s")
+            if self.settle_s > 0:
+                time.sleep(self.settle_s)
+            # Re-read monitor geometry after settle so output_idx and rect match DXGI enumeration.
+            refreshed = detect_windows_displays()
+            for mon in refreshed.get("attached_monitors") or []:
+                if mon.get("device") == found.get("device"):
+                    found = dict(mon)
+                    break
+            self.monitor = found
+            return self
+        except Exception:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        self._stop.set()
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=2.0)
+        self._thread = None
+
+        detached_device = self.monitor.get("device") if self.monitor else None
+        with self._lock:
+            handle = self._handle
+            disp_idx = self._disp_idx
+            self._handle = None
+            self._disp_idx = None
+            if handle is not None:
+                k32, _ = _parsec_vdd_winapi()
+                try:
+                    if disp_idx is not None:
+                        _parsec_ioctl(handle, PARSEC_VDD_IOCTL_REMOVE, encode_parsec_remove_payload(disp_idx), out_len=0)
+                except OSError:
+                    pass
+                finally:
+                    k32.CloseHandle(handle)
+        self.monitor = None
+        if detached_device and os.name == "nt":
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline:
+                devices = {m.get("device") for m in (detect_windows_displays().get("attached_monitors") or [])}
+                if detached_device not in devices:
+                    break
+                time.sleep(0.05)
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.close()
+
+
+@contextlib.contextmanager
+def ensure_virtual_monitor(
+    *,
+    requested_idx: int | None = None,
+    allow_physical: bool = False,
+    auto_attach_parsec: bool = True,
+    timeout_s: float = 5.0,
+    detect_fn: Callable[[], dict[str, Any]] | None = None,
+    parsec_path_fn: Callable[[], str | None] | None = None,
+    parsec_factory: Callable[..., Any] | None = None,
+) -> Iterator[dict[str, Any]]:
+    """Yield an attached virtual monitor, temporarily attaching Parsec VDD if available and needed."""
+    detect = detect_fn or detect_windows_displays
+    displays = detect()
+    mon = select_virtual_monitor(displays, requested_idx=requested_idx, allow_physical=allow_physical)
+    if mon is not None:
+        yield mon
+        return
+
+    find_path = parsec_path_fn or find_parsec_vdd_device_path
+    if auto_attach_parsec and requested_idx is None and find_path() is not None:
+        factory = parsec_factory or ParsecVirtualDisplay
+        with factory(timeout_s=timeout_s) as vdd:
+            if not getattr(vdd, "monitor", None):
+                raise RuntimeError("Parsec Virtual Display attached without a monitor descriptor")
+            yield dict(vdd.monitor)
+            return
+
+    installed = displays.get("installed_virtual_adapters") or []
+    raise RuntimeError(
+        "No attached virtual monitor found for ddagrab "
+        f"(installed virtual adapters: {installed or 'none'}). "
+        "Attach a virtual display (e.g. Parsec Virtual Display / Virtual Desktop Monitor) "
+        "or explicitly allow a physical output."
+    )
 
 
 def build_ddagrab_filter(
@@ -311,8 +661,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ddagrab-output", type=int, default=None, help="Explicit DXGI output_idx for ddagrab")
     parser.add_argument("--auto-virtual-monitor", action="store_true", help="Detect attached Windows virtual monitor for automatic ddagrab")
     parser.add_argument("--detect-virtual-display", action="store_true", help="Inspect attached monitors and installed virtual display adapters")
+    parser.add_argument("--probe-parsec-vdd", action="store_true", help="Read-only check for Parsec Virtual Display Adapter availability")
     parser.add_argument("--dry-run", action="store_true", help="Validate parameters and print JSON capture plan")
     args = parser.parse_args(argv)
+
+    if args.probe_parsec_vdd:
+        print(json.dumps(probe_parsec_vdd()))
+        return 0
 
     if args.detect_virtual_display:
         displays = detect_windows_displays()
