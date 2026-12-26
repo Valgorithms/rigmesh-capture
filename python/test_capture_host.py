@@ -35,6 +35,32 @@ class RigmeshCaptureHostTest(unittest.TestCase):
         self.assertEqual(host.build_plan(mode="offscreen", backend="bitblt", platform_name="nt")["backend"], "bitblt")
         self.assertEqual(host.build_plan(mode="offscreen", backend="auto", platform_name="posix")["backend"], "xvfb")
 
+    def test_virtual_monitor_auto_selects_ddagrab_and_refuses_physical_only(self) -> None:
+        self.assertTrue(host.is_virtual_adapter_name("Parsec Virtual Display Adapter"))
+        self.assertTrue(host.is_virtual_adapter_name("Virtual Desktop Monitor"))
+        self.assertTrue(host.is_virtual_adapter_name("Meta Virtual Monitor"))
+        self.assertTrue(host.is_virtual_adapter_name("IddSampleDriver"))
+        self.assertFalse(host.is_virtual_adapter_name("NVIDIA GeForce RTX 3080 Ti"))
+
+        displays = {
+            "attached_monitors": [
+                {"output_idx": 0, "device": r"\\.\DISPLAY1", "adapter": "NVIDIA GeForce RTX 3080 Ti", "left": 0, "top": 0, "width": 1920, "height": 1080, "is_primary": True, "is_virtual": False},
+                {"output_idx": 1, "device": r"\\.\DISPLAY16", "adapter": "Parsec Virtual Display Adapter", "left": 1920, "top": 0, "width": 1920, "height": 1080, "is_primary": False, "is_virtual": True},
+            ],
+        }
+        self.assertIsNone(host.select_virtual_monitor(displays, requested_idx=0, allow_physical=False))
+        vmon = host.select_virtual_monitor(displays)
+        self.assertIsNotNone(vmon)
+        assert vmon is not None
+        self.assertEqual(vmon["output_idx"], 1)
+
+        plan = host.build_plan(mode="offscreen", backend="auto", platform_name="nt", virtual_monitor=vmon, fps=30)
+        self.assertEqual(plan["backend"], "ddagrab")
+        self.assertEqual(plan["window_origin"], {"x": 1920, "y": 0})
+        self.assertEqual(plan["ddagrab_output_idx"], 1)
+        self.assertIn("ddagrab=output_idx=1:framerate=30", plan["ddagrab_filter"])
+        self.assertIn("scale=1920:1080:flags=neighbor", plan["ddagrab_filter"])
+
     def test_cli_dry_run_outputs_valid_json(self) -> None:
         proc = subprocess.run(
             [sys.executable, str(Path(__file__).resolve().parent / "rigmesh_capture_host.py"), "--mode", "offscreen", "--scale", "4", "--dry-run"],
