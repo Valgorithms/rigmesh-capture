@@ -32,6 +32,7 @@ final class CaptureJobRunner implements JobRunnerInterface
 
     /** @var Closure(list<string>): string */
     private readonly Closure $executor;
+    private readonly bool $hasCustomExecutor;
 
     /**
      * @param (callable(list<string>): string)|null $executor Optional command executor returning stdout
@@ -40,6 +41,7 @@ final class CaptureJobRunner implements JobRunnerInterface
         private readonly string $ffmpegBin = 'ffmpeg',
         ?callable $executor = null,
     ) {
+        $this->hasCustomExecutor = $executor !== null;
         $this->executor = $executor !== null
             ? ($executor instanceof Closure ? $executor : Closure::fromCallable($executor))
             : static fn (array $argv): string => TakeQualityAnalyzer::runCommandCapture($argv);
@@ -82,19 +84,32 @@ final class CaptureJobRunner implements JobRunnerInterface
         $maxFlash = isset($p['max_flashes_per_second']) ? (float) $p['max_flashes_per_second'] : 3.0;
         $threshold = isset($p['luma_delta_threshold']) ? (float) $p['luma_delta_threshold'] : 20.0;
 
-        $md5Out = ($this->executor)(FfmpegCommandBuilder::buildFrameMd5Command($this->ffmpegBin, $clip));
-        $lumaOut = ($this->executor)(FfmpegCommandBuilder::buildLumaProbeCommand($this->ffmpegBin, $clip));
-        $report = TakeQualityAnalyzer::evaluate(
-            frameHashes: TakeQualityAnalyzer::parseFramemd5($md5Out),
-            lumaSeries: TakeQualityAnalyzer::parseSignalstatsYavg($lumaOut),
-            captureFps: $fps,
-            slowMoFactor: $slowMo,
-            minUniqueFps: $minUniqueFps,
-            maxHoldFrames: $maxHold,
-            maxFlashesPerSecond: $maxFlash,
-            lumaDeltaThreshold: $threshold,
-            provenance: 'measured',
-        );
+        if (!$this->hasCustomExecutor) {
+            $report = TakeQualityAnalyzer::inspectClipWithFfmpeg(
+                clipPath: $clip,
+                captureFps: $fps,
+                slowMoFactor: $slowMo,
+                ffmpegBin: $this->ffmpegBin,
+                minUniqueFps: $minUniqueFps,
+                maxHoldFrames: $maxHold,
+                maxFlashesPerSecond: $maxFlash,
+                lumaDeltaThreshold: $threshold,
+            );
+        } else {
+            $md5Out = ($this->executor)(FfmpegCommandBuilder::buildFrameMd5Command($this->ffmpegBin, $clip));
+            $lumaOut = ($this->executor)(FfmpegCommandBuilder::buildLumaProbeCommand($this->ffmpegBin, $clip));
+            $report = TakeQualityAnalyzer::evaluate(
+                frameHashes: TakeQualityAnalyzer::parseFramemd5($md5Out),
+                lumaSeries: TakeQualityAnalyzer::parseSignalstatsYavg($lumaOut),
+                captureFps: $fps,
+                slowMoFactor: $slowMo,
+                minUniqueFps: $minUniqueFps,
+                maxHoldFrames: $maxHold,
+                maxFlashesPerSecond: $maxFlash,
+                lumaDeltaThreshold: $threshold,
+                provenance: 'measured',
+            );
+        }
 
         $data = $report->toArray();
         $context->log($report->passed ? 'Take QA passed.' : 'Take QA failed: ' . implode('; ', $report->failures), $report->passed ? 'info' : 'warn');

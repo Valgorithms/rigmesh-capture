@@ -165,6 +165,31 @@ final class FfmpegCommandBuilder
     }
 
     /**
+     * Single-pass quality probe emitting per-frame MD5 digests on stdout (`framemd5`)
+     * and per-frame mean luma (`lavfi.signalstats.YAVG`) on stderr without temporary files.
+     *
+     * @return list<string>
+     */
+    public static function buildCombinedQualityProbeCommand(string $ffmpegBin, string $inputPath): array
+    {
+        if (trim($ffmpegBin) === '' || str_contains($ffmpegBin, "\0")) {
+            throw new InvalidArgumentException('ffmpegBin must be a non-empty string without NUL bytes.');
+        }
+        if (trim($inputPath) === '' || str_contains($inputPath, "\0")) {
+            throw new InvalidArgumentException('inputPath must be a non-empty string without NUL bytes.');
+        }
+
+        return [
+            $ffmpegBin, '-hide_banner', '-loglevel', 'info',
+            '-i', $inputPath,
+            '-map', '0:v:0',
+            '-vf', 'signalstats,metadata=mode=print:key=lavfi.signalstats.YAVG',
+            '-f', 'framemd5',
+            '-',
+        ];
+    }
+
+    /**
      * @return list<string>
      */
     private static function codecArgs(string $codec): array
