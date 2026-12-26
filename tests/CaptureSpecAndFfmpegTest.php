@@ -66,5 +66,42 @@ final class CaptureSpecAndFfmpegTest extends TestCase
 
         $luma = FfmpegCommandBuilder::buildLumaProbeCommand('ffmpeg', 'in.mp4');
         self::assertContains('signalstats,metadata=mode=print:file=-', $luma);
+
+        $combined = FfmpegCommandBuilder::buildCombinedQualityProbeCommand('ffmpeg', 'in.mp4');
+        self::assertContains('info', $combined);
+        self::assertContains('signalstats,metadata=mode=print:key=lavfi.signalstats.YAVG', $combined);
+        self::assertContains('framemd5', $combined);
+
+        $bitbltSpec = new CaptureSpec(backend: 'bitblt');
+        self::assertSame('bitblt', $bitbltSpec->backend);
+    }
+
+    public function testPythonCaptureHostDefaultsOffscreenAwayFromWgcOnWindows(): void
+    {
+        $script = dirname(__DIR__) . DIRECTORY_SEPARATOR . 'python' . DIRECTORY_SEPARATOR . 'rigmesh_capture_host.py';
+        self::assertFileExists($script);
+
+        $python = \Valgorithms\Rigmesh\Video\Analysis\OpticalVibrationAnalyzer::defaultPythonCommand();
+        $code = <<<'PY'
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("rch", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+print(json.dumps({
+    "nt_offscreen": mod.build_plan(mode="offscreen", backend="auto", platform_name="nt")["backend"],
+    "nt_hidden": mod.build_plan(mode="hidden", backend="auto", platform_name="nt")["backend"],
+    "nt_visible": mod.build_plan(mode="visible", backend="auto", platform_name="nt")["backend"],
+    "nt_bitblt": mod.build_plan(mode="offscreen", backend="bitblt", platform_name="nt")["backend"],
+    "posix_offscreen": mod.build_plan(mode="offscreen", backend="auto", platform_name="posix")["backend"],
+}))
+PY;
+        $out = \Valgorithms\Rigmesh\Capture\TakeQualityAnalyzer::runCommandCapture([...$python, '-c', $code, $script]);
+        $decoded = json_decode(trim($out), true, 512, JSON_THROW_ON_ERROR);
+
+        self::assertSame('printwindow', $decoded['nt_offscreen']);
+        self::assertSame('printwindow', $decoded['nt_hidden']);
+        self::assertSame('wgc', $decoded['nt_visible']);
+        self::assertSame('bitblt', $decoded['nt_bitblt']);
+        self::assertSame('xvfb', $decoded['posix_offscreen']);
     }
 }

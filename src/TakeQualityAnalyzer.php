@@ -27,13 +27,21 @@ final class TakeQualityAnalyzer
     }
 
     /**
-     * Parse ffmpeg `signalstats,metadata=mode=print:file=-` output into ordered YAVG luma values (CRLF-safe).
+     * Parse ffmpeg `signalstats,metadata=mode=print` output (stdout `file=-` or stderr log lines)
+     * into ordered YAVG luma values (CRLF-safe).
      *
      * @return list<float>
      */
     public static function parseSignalstatsYavg(string $output): array
     {
-        return FrameQualityAnalyzer::parseSignalstatsYavg($output);
+        $values = [];
+        if (preg_match_all('/(?:^|\s)lavfi\.signalstats\.YAVG=([0-9]+(?:\.[0-9]+)?)\r?$/m', $output, $matches) > 0) {
+            foreach ($matches[1] as $raw) {
+                $values[] = (float) $raw;
+            }
+        }
+
+        return $values;
     }
 
     /**
@@ -126,12 +134,17 @@ final class TakeQualityAnalyzer
             throw new RuntimeException('Clip file does not exist or is a symlink.');
         }
 
-        $md5Out = self::runCommandCapture(FfmpegCommandBuilder::buildFrameMd5Command($ffmpegBin, $clipPath));
-        $lumaOut = self::runCommandCapture(FfmpegCommandBuilder::buildLumaProbeCommand($ffmpegBin, $clipPath));
+        $result = ProcessCapture::run(FfmpegCommandBuilder::buildCombinedQualityProbeCommand($ffmpegBin, $clipPath));
+        if ($result['exit_code'] !== 0) {
+            $detail = trim($result['stderr']);
+            throw new RuntimeException(
+                sprintf('Command %s failed (exit %d)%s', basename($ffmpegBin), $result['exit_code'], $detail !== '' ? ": {$detail}" : '.'),
+            );
+        }
 
         return self::evaluate(
-            frameHashes: self::parseFramemd5($md5Out),
-            lumaSeries: self::parseSignalstatsYavg($lumaOut),
+            frameHashes: self::parseFramemd5($result['stdout']),
+            lumaSeries: self::parseSignalstatsYavg($result['stderr'] . "\n" . $result['stdout']),
             captureFps: $captureFps,
             slowMoFactor: $slowMoFactor,
             minUniqueFps: $minUniqueFps,

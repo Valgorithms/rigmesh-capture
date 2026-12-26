@@ -14,7 +14,7 @@ final class TakeQualityAnalyzerTest extends TestCase
         $md5 = "#format: frame checksums\r\n0, 0, 0, 1, 100, aaa111\r\n0, 1, 1, 1, 100, bbb222\r\n";
         self::assertSame(['aaa111', 'bbb222'], TakeQualityAnalyzer::parseFramemd5($md5));
 
-        $stats = "frame:0 pts:0\r\nlavfi.signalstats.YAVG=42.5\r\nframe:1 pts:1\r\nlavfi.signalstats.YAVG=190.25\r\n";
+        $stats = "frame:0 pts:0\r\nlavfi.signalstats.YAVG=42.5\r\nframe:1 pts:1\r\n[Parsed_metadata_1 @ 0x1] lavfi.signalstats.YAVG=190.25\r\n";
         self::assertSame([42.5, 190.25], TakeQualityAnalyzer::parseSignalstatsYavg($stats));
     }
 

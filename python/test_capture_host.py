@@ -28,6 +28,13 @@ class RigmeshCaptureHostTest(unittest.TestCase):
         self.assertTrue(off["preserves_gpu_plane_masters"])
         self.assertFalse(hid["preserves_gpu_plane_masters"])
 
+    def test_windows_auto_backend_avoids_wgc_for_offscreen(self) -> None:
+        self.assertEqual(host.build_plan(mode="offscreen", backend="auto", platform_name="nt")["backend"], "printwindow")
+        self.assertEqual(host.build_plan(mode="hidden", backend="auto", platform_name="nt")["backend"], "printwindow")
+        self.assertEqual(host.build_plan(mode="visible", backend="auto", platform_name="nt")["backend"], "wgc")
+        self.assertEqual(host.build_plan(mode="offscreen", backend="bitblt", platform_name="nt")["backend"], "bitblt")
+        self.assertEqual(host.build_plan(mode="offscreen", backend="auto", platform_name="posix")["backend"], "xvfb")
+
     def test_cli_dry_run_outputs_valid_json(self) -> None:
         proc = subprocess.run(
             [sys.executable, str(Path(__file__).resolve().parent / "rigmesh_capture_host.py"), "--mode", "offscreen", "--scale", "4", "--dry-run"],

@@ -18,7 +18,7 @@ final readonly class CaptureSpec
     /** @var list<string> */
     public const array WINDOW_MODES = ['offscreen', 'hidden', 'visible'];
     /** @var list<string> */
-    public const array BACKENDS = ['auto', 'wgc', 'ddagrab', 'printwindow', 'xvfb'];
+    public const array BACKENDS = ['auto', 'wgc', 'ddagrab', 'printwindow', 'bitblt', 'xvfb'];
     /** @var list<string> */
     public const array CODECS = ['libx264', 'h264_nvenc', 'ffv1'];
 

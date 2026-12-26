@@ -16,7 +16,7 @@ from typing import Any
 
 SCHEMA = "rigmesh.capture.host_plan.v1"
 WINDOW_MODES = ("offscreen", "hidden", "visible")
-BACKENDS = ("auto", "wgc", "ddagrab", "printwindow", "xvfb")
+BACKENDS = ("auto", "wgc", "ddagrab", "printwindow", "bitblt", "xvfb")
 
 
 def compute_crop_rect(
@@ -66,6 +66,7 @@ def build_plan(
     out_w: int = 1920,
     out_h: int = 1080,
     fps: int = 25,
+    platform_name: str | None = None,
 ) -> dict[str, Any]:
     if mode not in WINDOW_MODES:
         raise ValueError(f"unsupported window mode: {mode}")
@@ -76,8 +77,14 @@ def build_plan(
 
     crop = compute_crop_rect(src_w, src_h, scale, out_w, out_h)
     ox, oy = compute_offscreen_origin(1920, 0)
-    if os.name == "nt":
-        resolved_backend = "wgc" if backend == "auto" else backend
+    effective_os = os.name if platform_name is None else platform_name
+    if effective_os == "nt":
+        if backend == "auto":
+            # Windows Graphics Capture (gfxcapture) stalls at 0/1 frames on offscreen-parked
+            # windows; reserve auto->wgc for visible windows and default offscreen/hidden to printwindow.
+            resolved_backend = "wgc" if mode == "visible" else "printwindow"
+        else:
+            resolved_backend = backend
     else:
         resolved_backend = "xvfb" if backend == "auto" else backend
 
