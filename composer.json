@@ -19,6 +19,14 @@
         {
             "type": "vcs",
             "url": "https://github.com/Valgorithms/rigmesh-jobs.git"
+        },
+        {
+            "type": "vcs",
+            "url": "https://github.com/Valgorithms/rigmesh-storage.git"
+        },
+        {
+            "type": "vcs",
+            "url": "https://github.com/Valgorithms/rigmesh-video.git"
         }
     ],
     "require": {
@@ -26,7 +34,8 @@
         "react/event-loop": "^1.5",
         "react/promise": "^3.2",
         "valgorithms/rigmesh-jobs": "dev-master",
-        "valgorithms/rigmesh-protocol": "dev-master"
+        "valgorithms/rigmesh-protocol": "dev-master",
+        "valgorithms/rigmesh-video": "dev-master"
     },
     "require-dev": {
         "phpunit/phpunit": "^12.0 || ^11.5"

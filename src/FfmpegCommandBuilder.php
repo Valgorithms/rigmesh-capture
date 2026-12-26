@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Valgorithms\Rigmesh\Capture;
 
 use InvalidArgumentException;
+use Valgorithms\Rigmesh\Video\Pipeline\FfmpegPipelineBuilder;
 
 /**
  * Shell-free array-form ffmpeg command builders for nearest-neighbor cropping/scaling,
@@ -132,31 +133,15 @@ final class FfmpegCommandBuilder
         int $tileWidth = 480,
         float $intervalSeconds = 1.0,
     ): array {
-        if ($columns < 1 || $rows < 1 || $tileWidth < 64) {
-            throw new InvalidArgumentException('Invalid contact sheet geometry.');
-        }
-        if (!is_finite($intervalSeconds) || $intervalSeconds <= 0.0) {
-            throw new InvalidArgumentException('intervalSeconds must be positive.');
-        }
-
-        $filter = sprintf(
-            'fps=1/%.4F,scale=%d:-1:flags=neighbor,tile=%dx%d',
-            $intervalSeconds,
-            $tileWidth,
+        return FfmpegPipelineBuilder::buildContactSheetCommand(
+            $ffmpegBin,
+            $inputPath,
+            $outputPath,
             $columns,
             $rows,
+            $tileWidth,
+            $intervalSeconds,
         );
-
-        return [
-            $ffmpegBin,
-            '-y',
-            '-hide_banner',
-            '-loglevel', 'error',
-            '-i', $inputPath,
-            '-vf', $filter,
-            '-frames:v', '1',
-            $outputPath,
-        ];
     }
 
     /**
@@ -166,15 +151,7 @@ final class FfmpegCommandBuilder
      */
     public static function buildFrameMd5Command(string $ffmpegBin, string $inputPath): array
     {
-        return [
-            $ffmpegBin,
-            '-hide_banner',
-            '-loglevel', 'error',
-            '-i', $inputPath,
-            '-map', '0:v:0',
-            '-f', 'framemd5',
-            '-',
-        ];
+        return FfmpegPipelineBuilder::buildFrameMd5Command($ffmpegBin, $inputPath);
     }
 
     /**
@@ -184,16 +161,7 @@ final class FfmpegCommandBuilder
      */
     public static function buildLumaProbeCommand(string $ffmpegBin, string $inputPath): array
     {
-        return [
-            $ffmpegBin,
-            '-hide_banner',
-            '-loglevel', 'error',
-            '-i', $inputPath,
-            '-map', '0:v:0',
-            '-vf', 'signalstats,metadata=mode=print:file=-',
-            '-f', 'null',
-            '-',
-        ];
+        return FfmpegPipelineBuilder::buildLumaProbeCommand($ffmpegBin, $inputPath);
     }
 
     /**
